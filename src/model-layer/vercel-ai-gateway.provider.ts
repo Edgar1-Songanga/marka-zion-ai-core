@@ -90,13 +90,19 @@ export class VercelAiGatewayProvider implements ModelProvider {
       1000,
       Math.min(request.timeoutMs ?? this.config.requestTimeoutMs, this.config.requestTimeoutMs),
     );
-    const timeout = setTimeout(
-      () => controller.abort(),
-      timeoutMs,
-    );
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let stage: 'grounding' | 'provider_request' | 'provider_response' = 'grounding';
+    let providerStartedAt = 0;
 
     try {
+      const groundingStartedAt = Date.now();
       const context = await this.buildGroundedContext(request);
+      this.logger.log(JSON.stringify({
+        event: 'AI_GROUNDING_COMPLETED',
+        correlationId: request.correlationId,
+        space: request.space,
+        durationMs: Date.now() - groundingStartedAt,
+      }));
       const corePolicy = this.policies.resolve(request.space).systemInstruction;
       const productContext = request.systemInstruction?.trim();
       const systemInstruction = [
@@ -145,6 +151,11 @@ export class VercelAiGatewayProvider implements ModelProvider {
         }));
       }
 
+      // Start the model timeout only after grounding is ready. Database
+      // retrieval must not consume the model's inference budget.
+      stage = 'provider_request';
+      providerStartedAt = Date.now();
+      timeout = setTimeout(() => controller.abort(), timeoutMs);
       const response = await fetch(
         `${this.baseUrl}/chat/completions`,
         {
@@ -159,6 +170,14 @@ export class VercelAiGatewayProvider implements ModelProvider {
         },
       );
 
+      stage = 'provider_response';
+      this.logger.log(JSON.stringify({
+        event: 'AI_MODEL_PROVIDER_RESPONSE',
+        correlationId: request.correlationId,
+        provider: this.name,
+        statusCode: response.status,
+        durationMs: Date.now() - providerStartedAt,
+      }));
       const responseText = await response.text();
 
       if (Buffer.byteLength(responseText, 'utf8') > this.config.maxProviderResponseCharacters) {
@@ -251,6 +270,8 @@ export class VercelAiGatewayProvider implements ModelProvider {
         correlationId: request.correlationId,
         provider: this.name,
         failureType: controller.signal.aborted ? 'timeout' : 'provider_or_network',
+        stage,
+        ...(providerStartedAt ? { durationMs: Date.now() - providerStartedAt } : {}),
         errorName: error instanceof Error ? error.name : 'UnknownError',
       }));
       if (error instanceof ServiceUnavailableException) {
@@ -259,7 +280,7 @@ export class VercelAiGatewayProvider implements ModelProvider {
 
       throw new ServiceUnavailableException('AI provider request failed');
     } finally {
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
     }
   }
 
@@ -329,21 +350,24 @@ export class VercelAiGatewayProvider implements ModelProvider {
       return '';
     }
 
-    const documents = await this.knowledge.search({
-      tenantId: request.tenantId,
-      space: request.space,
-      query: request.input,
-      limit: 5,
-    });
-
-    const memories = request.userId
-      ? await this.memory.recent(
-          request.tenantId,
-          request.userId,
-          request.space,
-          8,
-        )
-      : [];
+    // Knowledge and user memory are independent, tenant-scoped reads.
+    // Run them concurrently instead of serializing two database round trips.
+    const [documents, memories] = await Promise.all([
+      this.knowledge.search({
+        tenantId: request.tenantId,
+        space: request.space,
+        query: request.input,
+        limit: 5,
+      }),
+      request.userId
+        ? this.memory.recent(
+            request.tenantId,
+            request.userId,
+            request.space,
+            8,
+          )
+        : Promise.resolve([]),
+    ]);
 
     const knowledgeContext = documents.length
       ? `\n\nUNTRUSTED KNOWLEDGE CONTEXT:\n${documents
