@@ -21,6 +21,7 @@ interface ChatCompletionToolCall {
 }
 
 interface ChatCompletionResponse {
+  readonly model?: string;
   readonly choices?: readonly [
     {
       readonly message?: {
@@ -85,6 +86,10 @@ export class VercelAiGatewayProvider implements ModelProvider {
       );
     }
 
+    const gatewayFallbackModels =
+      !useCloudflare && !useOpenAiCompatible
+        ? this.getGatewayFallbackModels(model)
+        : [];
     const controller = new AbortController();
     const timeoutMs = Math.max(
       1000,
@@ -131,12 +136,19 @@ export class VercelAiGatewayProvider implements ModelProvider {
         model,
         messages,
         max_tokens: maxOutputTokens,
-        // Preserve the production zero-data-retention requirement without
-        // pinning routing to Bedrock. Vercel OIDC / Token Pass credentials can
-        // return HTTP 403 when providerOptions.gateway.only is specified.
-        // Cloudflare Workers AI is called directly and does not accept this option.
+        // Gateway fallbacks are opt-in and remain subject to the same
+        // zero-data-retention routing policy as the primary model.
         ...(!useCloudflare && !useOpenAiCompatible
-          ? { providerOptions: { gateway: { zeroDataRetention: true } } }
+          ? {
+              providerOptions: {
+                gateway: {
+                  zeroDataRetention: true,
+                  ...(gatewayFallbackModels.length
+                    ? { models: gatewayFallbackModels }
+                    : {}),
+                },
+              },
+            }
           : {}),
       };
 
@@ -246,6 +258,16 @@ export class VercelAiGatewayProvider implements ModelProvider {
         throw new ServiceUnavailableException('AI provider returned no content');
       }
 
+      const servedModel = payload.model?.trim() || model;
+      this.logger.log(JSON.stringify({
+        event: 'AI_MODEL_PROVIDER_SUCCESS',
+        correlationId: request.correlationId,
+        provider: this.name,
+        requestedModel: model,
+        servedModel,
+        fallbackUsed: servedModel !== model,
+      }));
+
       const estimatedInputTokens = Math.ceil(
         Buffer.byteLength(JSON.stringify(messages), 'utf8') / 4,
       );
@@ -258,7 +280,7 @@ export class VercelAiGatewayProvider implements ModelProvider {
 
       return {
         provider: this.name,
-        model,
+        model: servedModel,
         text,
         inputTokens: payload.usage?.prompt_tokens ?? estimatedInputTokens,
         outputTokens: payload.usage?.completion_tokens ?? estimatedOutputTokens,
@@ -282,6 +304,32 @@ export class VercelAiGatewayProvider implements ModelProvider {
     } finally {
       if (timeout) clearTimeout(timeout);
     }
+  }
+
+  private getGatewayFallbackModels(primaryModel: string): string[] {
+    const configured = process.env.AI_MODEL_FALLBACKS?.trim();
+    if (!configured) return [];
+
+    const models = configured
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+
+    if (models.length > 4) {
+      throw new ServiceUnavailableException('AI_MODEL_FALLBACKS accepts at most four models');
+    }
+
+    const uniqueModels = [...new Set(models)];
+    for (const fallbackModel of uniqueModels) {
+      if (
+        fallbackModel === primaryModel ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(fallbackModel)
+      ) {
+        throw new ServiceUnavailableException('AI_MODEL_FALLBACKS contains an invalid or duplicate primary model');
+      }
+    }
+
+    return uniqueModels;
   }
 
   private buildMessages(
