@@ -150,6 +150,7 @@ export class VercelAiGatewayProvider implements ModelProvider {
               },
             }
           : {}),
+        ...(useCloudflare ? { options: { rejectIfBusy: true } } : {}),
       };
 
       if (request.tools?.length) {
@@ -187,6 +188,7 @@ export class VercelAiGatewayProvider implements ModelProvider {
         event: 'AI_MODEL_PROVIDER_RESPONSE',
         correlationId: request.correlationId,
         provider: this.name,
+        model,
         statusCode: response.status,
         durationMs: Date.now() - providerStartedAt,
       }));
@@ -291,6 +293,8 @@ export class VercelAiGatewayProvider implements ModelProvider {
         event: 'AI_MODEL_PROVIDER_FAILURE',
         correlationId: request.correlationId,
         provider: this.name,
+        model,
+        timeoutMs,
         failureType: controller.signal.aborted ? 'timeout' : 'provider_or_network',
         stage,
         ...(providerStartedAt ? { durationMs: Date.now() - providerStartedAt } : {}),
