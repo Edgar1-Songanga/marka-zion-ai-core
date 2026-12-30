@@ -44,6 +44,26 @@ Likewise, ZION AI must rely on authorized ZION knowledge and product APIs for do
 
 The public AI Core contract is provider-neutral. Model/provider selection can change without requiring ZION or MARKA clients to change their integration contract.
 
+The production adapter supports three explicit modes:
+
+- `cloudflare-workers-ai`: direct Cloudflare Workers AI inference.
+- `vercel-ai-gateway`: OpenAI-compatible Chat Completions through Vercel AI Gateway, authenticated with Vercel OIDC or a dedicated Gateway key.
+- `openai-compatible`: a separately configured OpenAI-compatible endpoint over HTTPS.
+
+For Vercel AI Gateway mode, configure `AI_MODEL` with the primary `provider/model-id`. Optionally configure `AI_MODEL_FALLBACKS` as a comma-separated list of up to four additional `provider/model-id` values. The adapter passes these as Gateway model fallbacks, keeps the zero-data-retention routing option enabled, and records the model returned by the Gateway so fallback use is observable.
+
+This model-neutral route can connect to supported OpenAI (GPT/ChatGPT), Anthropic (Claude), Google (Gemini), and Perplexity models when the selected model is present in the current Gateway catalog and supports Chat Completions/text generation. A provider name alone is not enough: check each model's supported capabilities and account eligibility before configuring it. Decision-only models are not valid substitutes for a conversational model.
+
+Example configuration (replace the IDs with currently available, eligible model IDs from the Gateway catalog):
+
+```dotenv
+AI_PROVIDER=vercel-ai-gateway
+AI_MODEL=provider/primary-chat-model
+AI_MODEL_FALLBACKS=provider/backup-chat-model,provider/second-backup-chat-model
+```
+
+Fallbacks are disabled when `AI_MODEL_FALLBACKS` is unset. They are only applied in Vercel AI Gateway mode; they do not silently redirect Cloudflare or custom OpenAI-compatible traffic. Model-provider usage may incur provider charges. Do not enable a paid provider or change the production provider mode without explicit approval and a verified budget.
+
 No model is trained from scratch in this foundation. Model selection, RAG, memory, tools, permissions and evaluation will be introduced behind stable interfaces.
 
 ## Configuration
@@ -52,14 +72,13 @@ Copy `.env.example` to the deployment environment. In production, `AI_CORE_API_K
 
 ## Next engineering layers
 
-1. Provider adapter + current model routing configuration. **Implemented:** Vercel AI Gateway adapter with configurable model and timeout.
+1. Provider adapter + current model routing configuration. **Implemented:** Vercel AI Gateway adapter with configurable model, bounded timeout and optional cross-model fallbacks.
 2. Product connector framework for ZION and MARKA HTTPS APIs.
 3. Persistent memory and knowledge adapters.
 4. Idempotency and durable tool execution.
 5. Human approval workflow for sensitive writes.
 6. Evaluation, tracing, cost/latency telemetry and policy enforcement.
 7. Queue/worker execution for long-running operations.
-
 
 ## Production V1 layers now implemented
 
@@ -73,10 +92,9 @@ Copy `.env.example` to the deployment environment. In production, `AI_CORE_API_K
 - HTTPS product connectors with operation allowlists, response limits and SSRF protections.
 - Durable queue/worker with atomic claims, retry backoff, dead-letter state and lease recovery.
 - Evaluation harness for controlled model regression cases.
-- Production HTTP hardening, readiness checks and Node 22 CI build gate.
+- Production HTTP hardening, readiness checks and Node 24 CI build gate.
 
 The core is designed to be reusable by ZION, MARKA and future products without changing its public architecture. Product-specific truth remains outside the AI Core.
-
 
 ## Privileged quota policy
 
