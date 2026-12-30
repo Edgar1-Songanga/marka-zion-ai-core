@@ -46,7 +46,7 @@ export class AgentOrchestratorService {
     const requestId = request.context.requestId ?? randomUUID();
     // AI Core runs in a 30-second Vercel Function. Reserve time for audit,
     // quota and response serialization; model/tool loops must not consume it all.
-    const deadlineAt = Date.now() + 22_000;
+    const deadlineAt = Date.now() + 27_000;
     const messages: ModelMessage[] = [
       {
         role: 'user',
