@@ -13,7 +13,7 @@ export class CoreConfigService {
   get requestTimeoutMs(): number {
     // Keep model calls below the Vercel serverless execution ceiling. The agent
     // also enforces a request-wide deadline across multi-step tool cycles.
-    return this.boundedNumber('AI_REQUEST_TIMEOUT_MS', 18000, 1000, 20000);
+    return this.boundedNumber('AI_REQUEST_TIMEOUT_MS', 24000, 1000, 25000);
   }
 
   get maxInputCharacters(): number {
